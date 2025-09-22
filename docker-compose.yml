@@ -1,0 +1,12 @@
+services:
+  redirecciones-menu:
+    build: .
+    container_name: redirecciones-menu
+    stdin_open: true
+    tty: true
+    environment:
+      - BASE_URL=https://catenazapata.com
+    volumes:
+      - .:/app
+      - ./output:/app/output
+    working_dir: /app
