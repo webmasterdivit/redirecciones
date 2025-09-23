@@ -4,6 +4,34 @@ import requests
 import time
 from urllib.parse import urlparse
 
+def load_existing_htaccess_urls(htaccess_path):
+    """Carga las URLs que ya están en el archivo .htaccess existente"""
+    existing_urls = set()
+    
+    if os.path.exists(htaccess_path):
+        try:
+            with open(htaccess_path, 'r', encoding='utf-8') as file:
+                for line in file:
+                    line = line.strip()
+                    # Buscar líneas de RewriteRule
+                    if line.startswith('RewriteRule'):
+                        # Extraer la URL de destino de la regla
+                        parts = line.split()
+                        if len(parts) >= 3:
+                            destination = parts[2]
+                            # Remover flags como [R=302,L]
+                            if destination.endswith('?'):
+                                destination = destination[:-1]
+                            existing_urls.add(destination)
+            
+            print(f"📋 Se encontraron {len(existing_urls)} URLs en el .htaccess existente")
+        except Exception as e:
+            print(f"⚠️  Error leyendo .htaccess existente: {e}")
+    else:
+        print("📄 No se encontró .htaccess existente, se verificarán todas las URLs")
+    
+    return existing_urls
+
 def parse_csv_redirects(csv_file):
     """Lee el archivo CSV y extrae las URLs de origen y destino"""
     redirects = []
@@ -91,12 +119,13 @@ def check_url_status(url, timeout=10):
         print(f"❌ Error verificando {url}: {e}")
         return 0  # Código especial para errores de conexión
 
-def verify_destination_urls(redirects):
+def verify_destination_urls(redirects, existing_htaccess_urls):
     """Verifica el estado de todas las URLs de destino"""
     print("\n🔍 Verificando URLs de destino...\n")
     
     valid_redirects = []
     status_logs = {}
+    skipped_count = 0
     
     # Crear directorio de salida si no existe
     os.makedirs('output', exist_ok=True)
@@ -106,6 +135,16 @@ def verify_destination_urls(redirects):
     for i, (url_origen, url_destino) in enumerate(redirects, 1):
         print(f"🌐 Verificando {i}/{total_urls}: {url_destino}")
         
+        # Verificar si la URL ya está en el .htaccess existente
+        if url_destino in existing_htaccess_urls:
+            print(f"⏭️  Ya existe en .htaccess - OMITIDO")
+            skipped_count += 1
+            # Agregar directamente a válidas sin verificar
+            valid_redirects.append((url_origen, url_destino))
+            print()
+            continue
+        
+        # Hacer petición HTTP solo si no está en .htaccess
         status_code = check_url_status(url_destino)
         
         if status_code == 0:
@@ -128,8 +167,20 @@ def verify_destination_urls(redirects):
         if 200 <= status_code <= 299:
             valid_redirects.append((url_origen, url_destino))
         
-        # Pausa pequeña para no saturar el servidor
-        time.sleep(0.1)
+        print()
+        
+        # Pausa de 5 segundos entre peticiones (solo si se hizo petición HTTP)
+        if i < total_urls:  # No pausar después de la última URL
+            next_url_exists = False
+            # Verificar si la siguiente URL también existe en .htaccess para evitar pausa innecesaria
+            if i < len(redirects):
+                next_url = redirects[i][1]  # url_destino de la siguiente redirección
+                if next_url not in existing_htaccess_urls:
+                    next_url_exists = True
+            
+            if next_url_exists or i == total_urls:
+                print("⏱️  Esperando 5 segundos antes de la siguiente petición...")
+                time.sleep(5)
     
     # Escribir logs por código de estado
     print(f"\n📝 Generando logs de estado...")
@@ -149,7 +200,8 @@ def verify_destination_urls(redirects):
             print(f"📄 Log creado: {log_filename} ({len(urls)} URLs)")
     
     print(f"\n📊 Resumen de verificación:")
-    print(f"   ✅ URLs válidas (2xx): {len(valid_redirects)}")
+    print(f"   ⏭️  URLs omitidas (ya en .htaccess): {skipped_count}")
+    print(f"   ✅ URLs válidas (2xx + existentes): {len(valid_redirects)}")
     
     for status_key, urls in status_logs.items():
         if status_key != "2xx":
@@ -243,8 +295,12 @@ def main():
         print("❌ No se encontraron redirecciones válidas en el CSV")
         return
     
+    # Cargar URLs existentes del .htaccess
+    htaccess_path = "output/.htaccess"
+    existing_htaccess_urls = load_existing_htaccess_urls(htaccess_path)
+    
     # Verificar URLs de destino
-    valid_redirects = verify_destination_urls(redirects)
+    valid_redirects = verify_destination_urls(redirects, existing_htaccess_urls)
     
     if not valid_redirects:
         print("❌ No se encontraron URLs de destino válidas (estado 2xx)")
